@@ -244,7 +244,24 @@ jobs:
                       cmd.setTabCompleter(this);
                   }
                   startAuras();
+                  startHud();
                   getLogger().info("TierAbilities enabled.");
+              }
+
+              // ---------- HUD (above hotbar) ----------
+              private void startHud() {
+                  getServer().getScheduler().runTaskTimer(this, () -> {
+                      long now = System.currentTimeMillis();
+                      for (Player p : Bukkit.getOnlinePlayers()) {
+                          Ability a = getAbility(p);
+                          if (a == null) continue;
+                          long left = cooldowns.getOrDefault(p.getUniqueId(), 0L) - now;
+                          String status = left > 0
+                                  ? ChatColor.RED + "" + ((left / 1000) + 1) + "s"
+                                  : ChatColor.GREEN + "READY";
+                          p.sendActionBar(a.label() + ChatColor.GRAY + " | " + status);
+                      }
+                  }, 20L, 10L);
               }
 
               // ---------- AURAS ----------
@@ -325,7 +342,6 @@ jobs:
                   }
                   cooldowns.put(p.getUniqueId(), now + a.tier.cooldownSecs * 1000L);
                   a.action.accept(p);
-                  p.sendActionBar(a.label());
               }
 
               // Shift + F (swap hands key while sneaking)
