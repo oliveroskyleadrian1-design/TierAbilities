@@ -6,13 +6,387 @@ jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: 21
-      - run: mvn -B package
+      - name: Write files and build
+        run: |
+          cat > pom.xml <<'EOF_FILE'
+          <?xml version="1.0" encoding="UTF-8"?>
+          <project xmlns="http://maven.apache.org/POM/4.0.0"
+                   xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+                   xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 http://maven.apache.org/xsd/maven-4.0.0.xsd">
+            <modelVersion>4.0.0</modelVersion>
+            <groupId>com.example</groupId>
+            <artifactId>TierAbilities</artifactId>
+            <version>1.0.0</version>
+            <packaging>jar</packaging>
+
+            <properties>
+              <maven.compiler.source>21</maven.compiler.source>
+              <maven.compiler.target>21</maven.compiler.target>
+              <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
+            </properties>
+
+            <repositories>
+              <repository>
+                <id>papermc</id>
+                <url>https://repo.papermc.io/repository/maven-public/</url>
+              </repository>
+            </repositories>
+
+            <dependencies>
+              <dependency>
+                <groupId>io.papermc.paper</groupId>
+                <artifactId>paper-api</artifactId>
+                <version>1.21.4-R0.1-SNAPSHOT</version>
+                <scope>provided</scope>
+              </dependency>
+            </dependencies>
+          </project>
+          EOF_FILE
+          mkdir -p src/main/resources
+          cat > src/main/resources/plugin.yml <<'EOF_FILE'
+          name: TierAbilities
+          version: 1.0.0
+          main: com.example.tierabilities.TierAbilities
+          api-version: "1.21"
+          description: F to S tier random abilities
+          commands:
+            ability:
+              description: Roll, view, or list tier abilities
+              usage: /ability [roll|info|list|give]
+          permissions:
+            tierabilities.admin:
+              description: Give abilities and bypass reroll cooldown
+              default: op
+          EOF_FILE
+          mkdir -p src/main/java/com/example/tierabilities
+          cat > src/main/java/com/example/tierabilities/TierAbilities.java <<'EOF_FILE'
+          package com.example.tierabilities;
+
+          import org.bukkit.*;
+          import org.bukkit.block.Block;
+          import org.bukkit.command.*;
+          import org.bukkit.entity.*;
+          import org.bukkit.event.EventHandler;
+          import org.bukkit.event.Listener;
+          import org.bukkit.event.block.Action;
+          import org.bukkit.event.player.PlayerInteractEvent;
+          import org.bukkit.inventory.EquipmentSlot;
+          import org.bukkit.persistence.PersistentDataType;
+          import org.bukkit.plugin.java.JavaPlugin;
+          import org.bukkit.potion.PotionEffect;
+          import org.bukkit.potion.PotionEffectType;
+          import org.bukkit.util.Vector;
+
+          import java.util.*;
+          import java.util.function.Consumer;
+
+          public class TierAbilities extends JavaPlugin implements Listener, TabExecutor {
+
+              // ---------- TIERS ----------
+              public enum Tier {
+                  F(ChatColor.GRAY, 30, 15),
+                  D(ChatColor.RED, 25, 25),
+                  C(ChatColor.YELLOW, 20, 25),
+                  B(ChatColor.GREEN, 15, 25),
+                  A(ChatColor.AQUA, 8, 30),
+                  S(ChatColor.LIGHT_PURPLE, 2, 30);
+
+                  final ChatColor color;
+                  final int weight;        // roll chance weight
+                  final int cooldownSecs;  // ability cooldown
+
+                  Tier(ChatColor color, int weight, int cooldownSecs) {
+                      this.color = color;
+                      this.weight = weight;
+                      this.cooldownSecs = cooldownSecs;
+                  }
+              }
+
+              // ---------- ABILITIES ----------
+              public enum Ability {
+                  // F tier: useless / funny
+                  CONFETTI(Tier.F, "Confetti", "Throws a party. Does nothing else.", p -> {
+                      p.getWorld().spawnParticle(Particle.FIREWORK, p.getLocation().add(0, 1, 0), 80, 1, 1, 1, 0.1);
+                      p.getWorld().playSound(p.getLocation(), Sound.ENTITY_FIREWORK_ROCKET_BLAST, 1f, 1f);
+                  }),
+                  DAD_JOKE(Tier.F, "Dad Joke", "Tells a joke. Everyone groans.", p -> {
+                      String[] jokes = {"I'm afraid for the calendar. Its days are numbered.",
+                              "Why did the creeper cross the road? To get to the other ssssside.",
+                              "I used to hate facial hair, but then it grew on me."};
+                      Bukkit.broadcastMessage(ChatColor.GRAY + p.getName() + ": " + jokes[new Random().nextInt(jokes.length)]);
+                  }),
+                  SPOTLIGHT(Tier.F, "Spotlight", "You glow for 10s. Everyone can see you.", p ->
+                          p.addPotionEffect(new PotionEffect(PotionEffectType.GLOWING, 200, 0))),
+
+                  // D tier: barely useful
+                  TINY_HOP(Tier.D, "Tiny Hop", "Jump Boost II for 5s.", p ->
+                          p.addPotionEffect(new PotionEffect(PotionEffectType.JUMP_BOOST, 100, 1))),
+                  SPEED_SIP(Tier.D, "Speed Sip", "Speed I for 10s.", p ->
+                          p.addPotionEffect(new PotionEffect(PotionEffectType.SPEED, 200, 0))),
+                  FEATHER_FALL(Tier.D, "Feather Fall", "Slow falling for 15s.", p ->
+                          p.addPotionEffect(new PotionEffect(PotionEffectType.SLOW_FALLING, 300, 0))),
+
+                  // C tier: decent utility
+                  DASH(Tier.C, "Dash", "Launch yourself forward.", p -> {
+                      Vector v = p.getLocation().getDirection().normalize().multiply(1.8).setY(0.3);
+                      p.setVelocity(v);
+                      p.getWorld().spawnParticle(Particle.CLOUD, p.getLocation(), 20, 0.3, 0.1, 0.3, 0.05);
+                      p.getWorld().playSound(p.getLocation(), Sound.ENTITY_BREEZE_WIND_BURST, 1f, 1f);
+                  }),
+                  NIGHT_EYES(Tier.C, "Night Eyes", "Night vision for 60s.", p ->
+                          p.addPotionEffect(new PotionEffect(PotionEffectType.NIGHT_VISION, 1200, 0))),
+                  SECOND_WIND(Tier.C, "Second Wind", "Regeneration II for 6s.", p ->
+                          p.addPotionEffect(new PotionEffect(PotionEffectType.REGENERATION, 120, 1))),
+
+                  // B tier: solid
+                  BLINK(Tier.B, "Blink", "Teleport up to 12 blocks where you look.", p -> {
+                      Location from = p.getLocation();
+                      Block hit = p.getTargetBlockExact(12);
+                      Location to = (hit != null)
+                              ? hit.getLocation().add(0.5, 1, 0.5)
+                              : from.clone().add(from.getDirection().multiply(12));
+                      to.setYaw(from.getYaw());
+                      to.setPitch(from.getPitch());
+                      p.getWorld().spawnParticle(Particle.PORTAL, from.add(0, 1, 0), 40, 0.3, 0.5, 0.3, 0.2);
+                      p.teleport(to);
+                      p.getWorld().playSound(to, Sound.ENTITY_ENDERMAN_TELEPORT, 1f, 1f);
+                  }),
+                  MEND(Tier.B, "Mend", "Heal 8 hearts and fill hunger.", p -> {
+                      double max = p.getAttribute(org.bukkit.attribute.Attribute.MAX_HEALTH).getValue();
+                      p.setHealth(Math.min(max, p.getHealth() + 16));
+                      p.setFoodLevel(20);
+                      p.getWorld().spawnParticle(Particle.HEART, p.getLocation().add(0, 1.5, 0), 10, 0.5, 0.3, 0.5);
+                  }),
+                  IRON_SKIN(Tier.B, "Iron Skin", "Resistance II for 10s.", p ->
+                          p.addPotionEffect(new PotionEffect(PotionEffectType.RESISTANCE, 200, 1))),
+
+                  // A tier: strong
+                  LIGHTNING_SHOW(Tier.A, "Lightning Show", "Harmless lightning where you aim. Pure style.", p -> {
+                      Block b = p.getTargetBlockExact(60);
+                      Location loc = b != null ? b.getLocation() : p.getLocation().add(p.getLocation().getDirection().multiply(20));
+                      p.getWorld().strikeLightningEffect(loc);
+                  }),
+                  SKY_BURST(Tier.A, "Sky Burst", "Launch high into the air with slow fall.", p -> {
+                      p.setVelocity(new Vector(0, 2.2, 0));
+                      p.addPotionEffect(new PotionEffect(PotionEffectType.SLOW_FALLING, 200, 0));
+                      p.getWorld().spawnParticle(Particle.EXPLOSION, p.getLocation(), 1);
+                  }),
+                  WARRIOR_RAGE(Tier.A, "Warrior Rage", "Strength I + Speed II for 12s.", p -> {
+                      p.addPotionEffect(new PotionEffect(PotionEffectType.STRENGTH, 240, 0));
+                      p.addPotionEffect(new PotionEffect(PotionEffectType.SPEED, 240, 1));
+                  }),
+
+                  // S tier: legendary
+                  STARFALL(Tier.S, "Starfall", "Harmless meteor light show + Speed III and Jump III for 10s.", p -> {
+                      Location base = p.getLocation();
+                      Random r = new Random();
+                      for (int i = 0; i < 25; i++) {
+                          Location l = base.clone().add(r.nextInt(15) - 7, 15 + r.nextInt(10), r.nextInt(15) - 7);
+                          p.getWorld().spawnParticle(Particle.FLAME, l, 15, 0.2, 0.2, 0.2, 0.15);
+                          p.getWorld().spawnParticle(Particle.END_ROD, l, 5, 0.1, 0.5, 0.1, 0.05);
+                      }
+                      p.getWorld().playSound(base, Sound.ENTITY_FIREWORK_ROCKET_TWINKLE, 2f, 0.8f);
+                      p.addPotionEffect(new PotionEffect(PotionEffectType.SPEED, 200, 2));
+                      p.addPotionEffect(new PotionEffect(PotionEffectType.JUMP_BOOST, 200, 2));
+                  }),
+                  TIME_STOP(Tier.S, "Time Stop", "Heavily slow everything within 12 blocks for 4s. You are unaffected.", p -> {
+                      for (Entity e : p.getNearbyEntities(12, 12, 12)) {
+                          if (e instanceof LivingEntity le) {
+                              le.addPotionEffect(new PotionEffect(PotionEffectType.SLOWNESS, 80, 5));
+                          }
+                      }
+                      p.getWorld().playSound(p.getLocation(), Sound.BLOCK_BEACON_DEACTIVATE, 2f, 0.5f);
+                      p.getWorld().spawnParticle(Particle.END_ROD, p.getLocation().add(0, 1, 0), 200, 6, 2, 6, 0.01);
+                  }),
+                  GODMODE_LITE(Tier.S, "Ascension", "Resistance III + Regen II + Speed II for 10s.", p -> {
+                      p.addPotionEffect(new PotionEffect(PotionEffectType.RESISTANCE, 200, 2));
+                      p.addPotionEffect(new PotionEffect(PotionEffectType.REGENERATION, 200, 1));
+                      p.addPotionEffect(new PotionEffect(PotionEffectType.SPEED, 200, 1));
+                      p.getWorld().spawnParticle(Particle.TOTEM_OF_UNDYING, p.getLocation().add(0, 1, 0), 100, 0.5, 1, 0.5, 0.3);
+                  });
+
+                  final Tier tier;
+                  final String display;
+                  final String description;
+                  final Consumer<Player> action;
+
+                  Ability(Tier tier, String display, String description, Consumer<Player> action) {
+                      this.tier = tier;
+                      this.display = display;
+                      this.description = description;
+                      this.action = action;
+                  }
+
+                  String label() {
+                      return tier.color + "[" + tier.name() + "] " + display;
+                  }
+              }
+
+              private NamespacedKey abilityKey;
+              private final Map<UUID, Long> cooldowns = new HashMap<>();
+              private final Map<UUID, Long> rollCooldowns = new HashMap<>();
+              private final Random random = new Random();
+
+              @Override
+              public void onEnable() {
+                  abilityKey = new NamespacedKey(this, "ability");
+                  getServer().getPluginManager().registerEvents(this, this);
+                  PluginCommand cmd = getCommand("ability");
+                  if (cmd != null) {
+                      cmd.setExecutor(this);
+                      cmd.setTabCompleter(this);
+                  }
+                  getLogger().info("TierAbilities enabled.");
+              }
+
+              // ---------- STORAGE ----------
+              private Ability getAbility(Player p) {
+                  String s = p.getPersistentDataContainer().get(abilityKey, PersistentDataType.STRING);
+                  if (s == null) return null;
+                  try { return Ability.valueOf(s); } catch (IllegalArgumentException e) { return null; }
+              }
+
+              private void setAbility(Player p, Ability a) {
+                  p.getPersistentDataContainer().set(abilityKey, PersistentDataType.STRING, a.name());
+              }
+
+              // ---------- ROLLING ----------
+              private Ability roll() {
+                  int total = Arrays.stream(Tier.values()).mapToInt(t -> t.weight).sum();
+                  int n = random.nextInt(total);
+                  Tier chosen = Tier.F;
+                  for (Tier t : Tier.values()) {
+                      n -= t.weight;
+                      if (n < 0) { chosen = t; break; }
+                  }
+                  final Tier ct = chosen;
+                  List<Ability> pool = Arrays.stream(Ability.values()).filter(a -> a.tier == ct).toList();
+                  return pool.get(random.nextInt(pool.size()));
+              }
+
+              // ---------- USING ABILITIES ----------
+              @EventHandler
+              public void onInteract(PlayerInteractEvent e) {
+                  if (e.getHand() != EquipmentSlot.HAND) return;
+                  if (e.getAction() != Action.RIGHT_CLICK_AIR && e.getAction() != Action.RIGHT_CLICK_BLOCK) return;
+                  Player p = e.getPlayer();
+                  if (p.getInventory().getItemInMainHand().getType() != Material.BLAZE_ROD) return;
+
+                  Ability a = getAbility(p);
+                  if (a == null) {
+                      p.sendMessage(ChatColor.RED + "You have no ability yet. Use /ability roll");
+                      return;
+                  }
+                  e.setCancelled(true);
+
+                  long now = System.currentTimeMillis();
+                  long ready = cooldowns.getOrDefault(p.getUniqueId(), 0L);
+                  if (now < ready) {
+                      p.sendMessage(ChatColor.RED + "Cooldown: " + ((ready - now) / 1000 + 1) + "s");
+                      return;
+                  }
+                  cooldowns.put(p.getUniqueId(), now + a.tier.cooldownSecs * 1000L);
+                  a.action.accept(p);
+                  p.sendActionBar(a.label());
+              }
+
+              // ---------- COMMANDS ----------
+              @Override
+              public boolean onCommand(CommandSender sender, Command command, String label, String[] args) {
+                  String sub = args.length == 0 ? "info" : args[0].toLowerCase();
+
+                  switch (sub) {
+                      case "list" -> {
+                          sender.sendMessage(ChatColor.GOLD + "=== Abilities ===");
+                          for (Ability a : Ability.values()) {
+                              sender.sendMessage(a.label() + ChatColor.WHITE + " - " + a.description);
+                          }
+                          return true;
+                      }
+                      case "give" -> {
+                          if (!sender.hasPermission("tierabilities.admin")) {
+                              sender.sendMessage(ChatColor.RED + "No permission.");
+                              return true;
+                          }
+                          if (args.length < 3) {
+                              sender.sendMessage(ChatColor.RED + "Usage: /ability give <player> <ABILITY>");
+                              return true;
+                          }
+                          Player target = Bukkit.getPlayerExact(args[1]);
+                          if (target == null) {
+                              sender.sendMessage(ChatColor.RED + "Player not found.");
+                              return true;
+                          }
+                          try {
+                              Ability a = Ability.valueOf(args[2].toUpperCase());
+                              setAbility(target, a);
+                              target.sendMessage(ChatColor.GOLD + "You received: " + a.label());
+                              sender.sendMessage(ChatColor.GREEN + "Gave " + target.getName() + " " + a.display);
+                          } catch (IllegalArgumentException ex) {
+                              sender.sendMessage(ChatColor.RED + "Unknown ability. Use /ability list");
+                          }
+                          return true;
+                      }
+                  }
+
+                  if (!(sender instanceof Player p)) {
+                      sender.sendMessage("Players only.");
+                      return true;
+                  }
+
+                  switch (sub) {
+                      case "roll" -> {
+                          long now = System.currentTimeMillis();
+                          long ready = rollCooldowns.getOrDefault(p.getUniqueId(), 0L);
+                          if (now < ready && !p.hasPermission("tierabilities.admin")) {
+                              p.sendMessage(ChatColor.RED + "You can reroll in " + ((ready - now) / 1000 + 1) + "s.");
+                              return true;
+                          }
+                          rollCooldowns.put(p.getUniqueId(), now + 180_000L);
+                          Ability a = roll();
+                          setAbility(p, a);
+                          p.sendMessage(ChatColor.GOLD + "You rolled: " + a.label());
+                          p.sendMessage(ChatColor.WHITE + a.description);
+                          if (a.tier == Tier.S) {
+                              Bukkit.broadcastMessage(Tier.S.color + "" + ChatColor.BOLD + p.getName()
+                                      + " rolled an S TIER ability: " + a.display + "!");
+                              p.getWorld().playSound(p.getLocation(), Sound.UI_TOAST_CHALLENGE_COMPLETE, 1f, 1f);
+                          }
+                          p.sendMessage(ChatColor.GRAY + "Hold a Blaze Rod and right-click to use it.");
+                      }
+                      default -> {
+                          Ability a = getAbility(p);
+                          if (a == null) {
+                              p.sendMessage(ChatColor.YELLOW + "No ability yet. Use /ability roll");
+                          } else {
+                              p.sendMessage(ChatColor.GOLD + "Your ability: " + a.label());
+                              p.sendMessage(ChatColor.WHITE + a.description + ChatColor.GRAY
+                                      + " (cooldown " + a.tier.cooldownSecs + "s)");
+                          }
+                      }
+                  }
+                  return true;
+              }
+
+              @Override
+              public List<String> onTabComplete(CommandSender sender, Command command, String alias, String[] args) {
+                  if (args.length == 1) return List.of("roll", "info", "list", "give");
+                  if (args.length == 2 && args[0].equalsIgnoreCase("give")) {
+                      return Bukkit.getOnlinePlayers().stream().map(Player::getName).toList();
+                  }
+                  if (args.length == 3 && args[0].equalsIgnoreCase("give")) {
+                      return Arrays.stream(Ability.values()).map(Enum::name).toList();
+                  }
+                  return List.of();
+              }
+          }
+          EOF_FILE
+          mvn -B package
       - uses: actions/upload-artifact@v4
         with:
           name: TierAbilities-jar
-          path: target/TierAbilities-1.0.0.jar  
+          path: target/TierAbilities-1.0.0.jar
