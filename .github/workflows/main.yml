@@ -56,7 +56,7 @@ jobs:
           commands:
             ability:
               description: Roll, view, or list tier abilities
-              usage: /ability [roll|info|list|give]
+              usage: /ability [roll|info|list|aura|give]
           permissions:
             tierabilities.admin:
               description: Give abilities and bypass reroll cooldown
@@ -74,6 +74,7 @@ jobs:
           import org.bukkit.event.Listener;
           import org.bukkit.event.block.Action;
           import org.bukkit.event.player.PlayerInteractEvent;
+          import org.bukkit.event.player.PlayerSwapHandItemsEvent;
           import org.bukkit.inventory.EquipmentSlot;
           import org.bukkit.persistence.PersistentDataType;
           import org.bukkit.plugin.java.JavaPlugin;
@@ -230,6 +231,8 @@ jobs:
               private final Map<UUID, Long> cooldowns = new HashMap<>();
               private final Map<UUID, Long> rollCooldowns = new HashMap<>();
               private final Random random = new Random();
+              private final Set<UUID> auraOff = new HashSet<>();
+              private int auraTick = 0;
 
               @Override
               public void onEnable() {
@@ -240,7 +243,46 @@ jobs:
                       cmd.setExecutor(this);
                       cmd.setTabCompleter(this);
                   }
+                  startAuras();
                   getLogger().info("TierAbilities enabled.");
+              }
+
+              // ---------- AURAS ----------
+              private void startAuras() {
+                  getServer().getScheduler().runTaskTimer(this, () -> {
+                      auraTick++;
+                      for (Player p : Bukkit.getOnlinePlayers()) {
+                          if (p.getGameMode() == GameMode.SPECTATOR) continue;
+                          if (auraOff.contains(p.getUniqueId())) continue;
+                          Ability a = getAbility(p);
+                          if (a == null) continue;
+                          spawnAura(p, a.tier);
+                      }
+                  }, 20L, 3L);
+              }
+
+              private void spawnAura(Player p, Tier t) {
+                  Particle part = switch (t) {
+                      case F -> Particle.SMOKE;
+                      case D -> Particle.SMALL_FLAME;
+                      case C -> Particle.CRIT;
+                      case B -> Particle.HAPPY_VILLAGER;
+                      case A -> Particle.SOUL_FIRE_FLAME;
+                      case S -> Particle.END_ROD;
+                  };
+                  int arms = 1 + t.ordinal() / 2;       // F,D=1  C,B=2  A,S=3
+                  double angle = auraTick * 0.3;
+                  double height = (auraTick * 0.08) % 2.0;
+                  Location base = p.getLocation();
+                  World w = p.getWorld();
+                  for (int i = 0; i < arms; i++) {
+                      double a = angle + i * (2 * Math.PI / arms);
+                      Location l = base.clone().add(Math.cos(a) * 0.8, height, Math.sin(a) * 0.8);
+                      w.spawnParticle(part, l, 1, 0, 0, 0, 0);
+                  }
+                  if (t == Tier.S) {
+                      w.spawnParticle(Particle.PORTAL, base.clone().add(0, 1, 0), 2, 0.4, 0.8, 0.4, 0.1);
+                  }
               }
 
               // ---------- STORAGE ----------
@@ -269,20 +311,12 @@ jobs:
               }
 
               // ---------- USING ABILITIES ----------
-              @EventHandler
-              public void onInteract(PlayerInteractEvent e) {
-                  if (e.getHand() != EquipmentSlot.HAND) return;
-                  if (e.getAction() != Action.RIGHT_CLICK_AIR && e.getAction() != Action.RIGHT_CLICK_BLOCK) return;
-                  Player p = e.getPlayer();
-                  if (p.getInventory().getItemInMainHand().getType() != Material.BLAZE_ROD) return;
-
+              private void useAbility(Player p) {
                   Ability a = getAbility(p);
                   if (a == null) {
                       p.sendMessage(ChatColor.RED + "You have no ability yet. Use /ability roll");
                       return;
                   }
-                  e.setCancelled(true);
-
                   long now = System.currentTimeMillis();
                   long ready = cooldowns.getOrDefault(p.getUniqueId(), 0L);
                   if (now < ready) {
@@ -292,6 +326,27 @@ jobs:
                   cooldowns.put(p.getUniqueId(), now + a.tier.cooldownSecs * 1000L);
                   a.action.accept(p);
                   p.sendActionBar(a.label());
+              }
+
+              // Shift + F (swap hands key while sneaking)
+              @EventHandler
+              public void onSwap(PlayerSwapHandItemsEvent e) {
+                  Player p = e.getPlayer();
+                  if (!p.isSneaking()) return;
+                  if (getAbility(p) == null) return; // normal swap if no ability
+                  e.setCancelled(true);
+                  useAbility(p);
+              }
+
+              // Right-click with a Blaze Rod (still works too)
+              @EventHandler
+              public void onInteract(PlayerInteractEvent e) {
+                  if (e.getHand() != EquipmentSlot.HAND) return;
+                  if (e.getAction() != Action.RIGHT_CLICK_AIR && e.getAction() != Action.RIGHT_CLICK_BLOCK) return;
+                  Player p = e.getPlayer();
+                  if (p.getInventory().getItemInMainHand().getType() != Material.BLAZE_ROD) return;
+                  if (getAbility(p) != null) e.setCancelled(true);
+                  useAbility(p);
               }
 
               // ---------- COMMANDS ----------
@@ -339,6 +394,14 @@ jobs:
                   }
 
                   switch (sub) {
+                      case "aura" -> {
+                          if (auraOff.remove(p.getUniqueId())) {
+                              p.sendMessage(ChatColor.GREEN + "Aura on.");
+                          } else {
+                              auraOff.add(p.getUniqueId());
+                              p.sendMessage(ChatColor.YELLOW + "Aura off.");
+                          }
+                      }
                       case "roll" -> {
                           long now = System.currentTimeMillis();
                           long ready = rollCooldowns.getOrDefault(p.getUniqueId(), 0L);
@@ -356,7 +419,7 @@ jobs:
                                       + " rolled an S TIER ability: " + a.display + "!");
                               p.getWorld().playSound(p.getLocation(), Sound.UI_TOAST_CHALLENGE_COMPLETE, 1f, 1f);
                           }
-                          p.sendMessage(ChatColor.GRAY + "Hold a Blaze Rod and right-click to use it.");
+                          p.sendMessage(ChatColor.GRAY + "Hold SHIFT and press F to use it (or right-click a Blaze Rod).");
                       }
                       default -> {
                           Ability a = getAbility(p);
@@ -374,7 +437,7 @@ jobs:
 
               @Override
               public List<String> onTabComplete(CommandSender sender, Command command, String alias, String[] args) {
-                  if (args.length == 1) return List.of("roll", "info", "list", "give");
+                  if (args.length == 1) return List.of("roll", "info", "list", "aura", "give");
                   if (args.length == 2 && args[0].equalsIgnoreCase("give")) {
                       return Bukkit.getOnlinePlayers().stream().map(Player::getName).toList();
                   }
