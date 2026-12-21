@@ -1,471 +1,347 @@
-name: Build plugin jar
-on:
-  push:
-  workflow_dispatch:
-jobs:
-  build:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/setup-java@v5
-        with:
-          distribution: temurin
-          java-version: 21
-      - name: Write files and build
-        run: |
-          cat > pom.xml <<'EOF_FILE'
-          <?xml version="1.0" encoding="UTF-8"?>
-          <project xmlns="http://maven.apache.org/POM/4.0.0"
-                   xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
-                   xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 http://maven.apache.org/xsd/maven-4.0.0.xsd">
-            <modelVersion>4.0.0</modelVersion>
-            <groupId>com.example</groupId>
-            <artifactId>TierAbilities</artifactId>
-            <version>1.0.0</version>
-            <packaging>jar</packaging>
+package smp.abilities;
 
-            <properties>
-              <maven.compiler.source>21</maven.compiler.source>
-              <maven.compiler.target>21</maven.compiler.target>
-              <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
-            </properties>
+import io.papermc.paper.command.brigadier.BasicCommand;
+import io.papermc.paper.command.brigadier.CommandSourceStack;
+import io.papermc.paper.plugin.lifecycle.event.types.LifecycleEvents;
+import java.time.Duration;
+import java.util.Arrays;
+import java.util.Collection;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.UUID;
+import net.kyori.adventure.text.Component;
+import net.kyori.adventure.text.minimessage.MiniMessage;
+import net.kyori.adventure.title.Title;
+import org.bukkit.*;
+import org.bukkit.Bukkit;
+import org.bukkit.Location;
+import org.bukkit.Material;
+import org.bukkit.NamespacedKey;
+import org.bukkit.Particle;
+import org.bukkit.Sound;
+import org.bukkit.entity.*;
+import org.bukkit.entity.Player;
+import org.bukkit.event.EventHandler;
+import org.bukkit.event.Listener;
+import org.bukkit.event.block.Action;
+import org.bukkit.event.player.PlayerInteractEvent;
+import org.bukkit.inventory.EquipmentSlot;
+import org.bukkit.inventory.ItemStack;
+import org.bukkit.inventory.meta.ItemMeta;
+import org.bukkit.plugin.Plugin;
+import org.bukkit.plugin.java.JavaPlugin;
+import org.bukkit.potion.PotionEffect;
+import org.bukkit.potion.PotionEffectType;
+import org.bukkit.scheduler.BukkitRunnable;
+import org.bukkit.util.Vector;
+import org.jetbrains.annotations.NotNull;
 
-            <repositories>
-              <repository>
-                <id>papermc</id>
-                <url>https://repo.papermc.io/repository/maven-public/</url>
-              </repository>
-            </repositories>
+/* ALL-IN-ONE FILE: the whole plugin. Save as src/main/java/smp/abilities/SMPAbilities.java */
 
-            <dependencies>
-              <dependency>
-                <groupId>io.papermc.paper</groupId>
-                <artifactId>paper-api</artifactId>
-                <version>1.21.4-R0.1-SNAPSHOT</version>
-                <scope>provided</scope>
-              </dependency>
-            </dependencies>
-          </project>
-          EOF_FILE
-          mkdir -p src/main/resources
-          cat > src/main/resources/plugin.yml <<'EOF_FILE'
-          name: TierAbilities
-          version: 1.0.0
-          main: com.example.tierabilities.TierAbilities
-          api-version: "1.21"
-          description: F to S tier random abilities
-          commands:
-            ability:
-              description: Roll, view, or list tier abilities
-              usage: /ability [roll|info|list|aura|give]
-          permissions:
-            tierabilities.admin:
-              description: Give abilities and bypass reroll cooldown
-              default: op
-          EOF_FILE
-          mkdir -p src/main/java/com/example/tierabilities
-          cat > src/main/java/com/example/tierabilities/TierAbilities.java <<'EOF_FILE'
-          package com.example.tierabilities;
+public final class SMPAbilities extends JavaPlugin {
+    @Override
+    public void onEnable() {
+        getServer().getPluginManager().registerEvents(new AbilityListener(this), this);
+        getLifecycleManager().registerEventHandler(LifecycleEvents.COMMANDS,
+            event -> event.registrar().register("ability", "Give ability items", new AbilityCommand()));
+        getLogger().info("SMP Abilities enabled.");
+    }
+}
 
-          import org.bukkit.*;
-          import org.bukkit.block.Block;
-          import org.bukkit.command.*;
-          import org.bukkit.entity.*;
-          import org.bukkit.event.EventHandler;
-          import org.bukkit.event.Listener;
-          import org.bukkit.event.block.Action;
-          import org.bukkit.event.player.PlayerInteractEvent;
-          import org.bukkit.event.player.PlayerSwapHandItemsEvent;
-          import org.bukkit.inventory.EquipmentSlot;
-          import org.bukkit.persistence.PersistentDataType;
-          import org.bukkit.plugin.java.JavaPlugin;
-          import org.bukkit.potion.PotionEffect;
-          import org.bukkit.potion.PotionEffectType;
-          import org.bukkit.util.Vector;
+/** Paper 1.21.4+. Models live in the resource pack under namespace "smp" (ids like flame_t1, flame_t2, flame_t3). */
+final class AbilityItems {
+    private static final MiniMessage MM = MiniMessage.miniMessage();
+    private static final String[] TIER = {"", "<white>I", "<aqua>II", "<gold>III"};
 
-          import java.util.*;
-          import java.util.function.Consumer;
+    public enum Ability {
+        FLAME ("flame",  "<gradient:#ffe98c:#ff7814>Flame Core</gradient>",  "Scorch foes with a burst of fire.",     Particle.FLAME,           Sound.ITEM_FIRECHARGE_USE),
+        FROST ("frost",  "<gradient:#e6ffff:#5ac8ff>Frost Shard</gradient>", "Freeze enemies in their tracks.",       Particle.SNOWFLAKE,       Sound.BLOCK_GLASS_BREAK),
+        STORM ("storm",  "<gradient:#ffffc8:#ffd728>Storm Bolt</gradient>",  "Call down lightning.",                  Particle.ELECTRIC_SPARK,  Sound.ENTITY_LIGHTNING_BOLT_THUNDER),
+        GALE  ("gale",   "<gradient:#f0fff5:#8ce6be>Gale Spiral</gradient>", "Launch yourself on a rush of wind.",     Particle.CLOUD,           Sound.ENTITY_BREEZE_WIND_BURST),
+        SHADOW("shadow", "<gradient:#c896ff:#6428aa>Shadow Orb</gradient>",  "Vanish into the dark.",                 Particle.SQUID_INK,       Sound.ENTITY_ENDERMAN_TELEPORT),
+        TERRA ("terra",  "<gradient:#c8f096:#6eaa3c>Terra Heart</gradient>", "Raise stone and harden your skin.",      Particle.BLOCK_CRUMBLE,   Sound.BLOCK_ROOTED_DIRT_BREAK),
+        VENOM ("venom",  "<gradient:#c8ff78:#50c828>Venom Fang</gradient>",  "Poison everything you touch.",          Particle.SPORE_BLOSSOM_AIR, Sound.ENTITY_SPIDER_AMBIENT),
+        BLOOD ("blood",  "<gradient:#ff9696:#c81428>Blood Drop</gradient>",  "Drain life from your enemies.",         Particle.DAMAGE_INDICATOR, Sound.ENTITY_WITHER_HURT),
+        TIDE  ("tide",   "<gradient:#c8faff:#2882e6>Tidal Crest</gradient>", "Surge forward on a wave.",              Particle.SPLASH,          Sound.ENTITY_DOLPHIN_SPLASH),
+        LIGHT ("light",  "<gradient:#ffffff:#ffe66e>Radiant Sun</gradient>", "Blind foes and heal allies.",           Particle.END_ROD,         Sound.BLOCK_BEACON_ACTIVATE),
+        VOID  ("void",   "<gradient:#dc78ff:#3c0a64>Void Gate</gradient>",   "Tear a rift and step through.",         Particle.REVERSE_PORTAL,  Sound.BLOCK_END_PORTAL_SPAWN),
+        MAGMA ("magma",  "<gradient:#ffdc5a:#e64614>Magma Heart</gradient>", "Erupt the ground beneath your enemies.", Particle.LAVA,            Sound.BLOCK_LAVA_POP),
+        SHOCKWAVE("shockwave", "<gradient:#e6f5ff:#78aaff>Shockwave</gradient>",   "Blast everything around you outward.", Particle.CRIT,          Sound.ENTITY_WARDEN_SONIC_BOOM),
+        QUAKE ("quake",  "<gradient:#f0d2a0:#aa7846>Earthquake</gradient>",        "Shake the ground and stagger foes.",   Particle.BLOCK_CRUMBLE, Sound.BLOCK_DEEPSLATE_BREAK),
+        SHIELD("shield", "<gradient:#c8fffa:#28c8be>Aegis Shield</gradient>",      "Surround yourself with a barrier.",    Particle.ENCHANT,       Sound.ITEM_SHIELD_BLOCK),
+        BEAM  ("beam",   "<gradient:#ffffff:#ff3c78>Super Beam</gradient>",        "Fire a piercing beam of energy.",      Particle.END_ROD,       Sound.BLOCK_BEACON_POWER_SELECT),
+        METEOR("meteor", "<gradient:#ffc878:#c84620>Meteor Strike</gradient>",     "Call a meteor down on your target.",   Particle.SMALL_FLAME,   Sound.ENTITY_GENERIC_EXPLODE);
 
-          public class TierAbilities extends JavaPlugin implements Listener, TabExecutor {
+        public final String id, name, lore;
+        public final Particle particle;
+        public final Sound sound;
+        Ability(String id, String name, String lore, Particle p, Sound s) {
+            this.id = id; this.name = name; this.lore = lore; this.particle = p; this.sound = s;
+        }
+        public static Ability byId(String s) {
+            for (Ability a : values()) if (a.id.equalsIgnoreCase(s)) return a;
+            return null;
+        }
+    }
 
-              // ---------- TIERS ----------
-              public enum Tier {
-                  F(ChatColor.GRAY, 30, 15),
-                  D(ChatColor.RED, 25, 25),
-                  C(ChatColor.YELLOW, 20, 25),
-                  B(ChatColor.GREEN, 15, 25),
-                  A(ChatColor.AQUA, 8, 30),
-                  S(ChatColor.LIGHT_PURPLE, 2, 30);
+    /** Reads the ability/tier from an item's smp:<id>_t<tier> model. Returns null if it is not an ability item. */
+    public static Object[] read(ItemStack item) {
+        if (item == null || !item.hasItemMeta() || !item.getItemMeta().hasItemModel()) return null;
+        NamespacedKey k = item.getItemMeta().getItemModel();
+        if (!k.getNamespace().equals("smp") || !k.getKey().contains("_t")) return null;
+        String[] parts = k.getKey().split("_t");
+        Ability a = Ability.byId(parts[0]);
+        if (a == null) return null;
+        try { return new Object[]{a, Integer.parseInt(parts[1])}; } catch (NumberFormatException e) { return null; }
+    }
 
-                  final ChatColor color;
-                  final int weight;        // roll chance weight
-                  final int cooldownSecs;  // ability cooldown
+    public static ItemStack create(Ability a, int tier) {
+        tier = Math.max(1, Math.min(3, tier));
+        ItemStack item = new ItemStack(Material.PAPER);
+        ItemMeta meta = item.getItemMeta();
+        meta.setItemModel(new NamespacedKey("smp", a.id + "_t" + tier));
+        meta.displayName(MM.deserialize("<!italic>" + a.name + " <dark_gray>• " + TIER[tier]));
+        meta.lore(List.of(
+            MM.deserialize("<!italic><gray>" + a.lore),
+            Component.empty(),
+            MM.deserialize("<!italic><dark_gray>Tier: " + TIER[tier]),
+            MM.deserialize("<!italic><yellow>Right-click <gray>to activate")));
+        item.setItemMeta(meta);
+        return item;
+    }
 
-                  Tier(ChatColor color, int weight, int cooldownSecs) {
-                      this.color = color;
-                      this.weight = weight;
-                      this.cooldownSecs = cooldownSecs;
-                  }
-              }
+    /** Call when an ability fires: title, sound, and a particle burst scaled by tier. */
+    public static void activated(Player p, Ability a, int tier) {
+        p.showTitle(Title.title(MM.deserialize(a.name), MM.deserialize("<gray>Tier " + TIER[tier]),
+            Title.Times.times(Duration.ofMillis(100), Duration.ofMillis(900), Duration.ofMillis(300))));
+        Location l = p.getLocation().add(0, 1, 0);
+        p.getWorld().playSound(l, a.sound, 1f, 1f);
+        int count = 20 * tier;
+        if (a.particle == Particle.BLOCK_CRUMBLE) p.getWorld().spawnParticle(a.particle, l, count, 0.6, 0.6, 0.6, Material.DIRT.createBlockData());
+        else p.getWorld().spawnParticle(a.particle, l, count, 0.6, 0.6, 0.6, 0.02);
+    }
 
-              // ---------- ABILITIES ----------
-              public enum Ability {
-                  // F tier: useless / funny
-                  CONFETTI(Tier.F, "Confetti", "Throws a party. Does nothing else.", p -> {
-                      p.getWorld().spawnParticle(Particle.FIREWORK, p.getLocation().add(0, 1, 0), 80, 1, 1, 1, 0.1);
-                      p.getWorld().playSound(p.getLocation(), Sound.ENTITY_FIREWORK_ROCKET_BLAST, 1f, 1f);
-                  }),
-                  DAD_JOKE(Tier.F, "Dad Joke", "Tells a joke. Everyone groans.", p -> {
-                      String[] jokes = {"I'm afraid for the calendar. Its days are numbered.",
-                              "Why did the creeper cross the road? To get to the other ssssside.",
-                              "I used to hate facial hair, but then it grew on me."};
-                      Bukkit.broadcastMessage(ChatColor.GRAY + p.getName() + ": " + jokes[new Random().nextInt(jokes.length)]);
-                  }),
-                  SPOTLIGHT(Tier.F, "Spotlight", "You glow for 10s. Everyone can see you.", p ->
-                          p.addPotionEffect(new PotionEffect(PotionEffectType.GLOWING, 200, 0))),
+    public static Component cooldownBar(Ability a, int left, int total) {
+        int filled = (int) Math.round(20.0 * (total - left) / total);
+        return MM.deserialize(a.name + " <green>" + "▌".repeat(filled) + "<dark_gray>" + "▌".repeat(20 - filled) + " <gray>" + left + "s");
+    }
+}
 
-                  // D tier: barely useful
-                  TINY_HOP(Tier.D, "Tiny Hop", "Jump Boost II for 5s.", p ->
-                          p.addPotionEffect(new PotionEffect(PotionEffectType.JUMP_BOOST, 100, 1))),
-                  SPEED_SIP(Tier.D, "Speed Sip", "Speed I for 10s.", p ->
-                          p.addPotionEffect(new PotionEffect(PotionEffectType.SPEED, 200, 0))),
-                  FEATHER_FALL(Tier.D, "Feather Fall", "Slow falling for 15s.", p ->
-                          p.addPotionEffect(new PotionEffect(PotionEffectType.SLOW_FALLING, 300, 0))),
+/** Gameplay for the five power abilities. Everything scales with tier (1-3). Other abilities only play their sound/particles. */
+final class AbilityEffects {
 
-                  // C tier: decent utility
-                  DASH(Tier.C, "Dash", "Launch yourself forward.", p -> {
-                      Vector v = p.getLocation().getDirection().normalize().multiply(1.8).setY(0.3);
-                      p.setVelocity(v);
-                      p.getWorld().spawnParticle(Particle.CLOUD, p.getLocation(), 20, 0.3, 0.1, 0.3, 0.05);
-                      p.getWorld().playSound(p.getLocation(), Sound.ENTITY_BREEZE_WIND_BURST, 1f, 1f);
-                  }),
-                  NIGHT_EYES(Tier.C, "Night Eyes", "Night vision for 60s.", p ->
-                          p.addPotionEffect(new PotionEffect(PotionEffectType.NIGHT_VISION, 1200, 0))),
-                  SECOND_WIND(Tier.C, "Second Wind", "Regeneration II for 6s.", p ->
-                          p.addPotionEffect(new PotionEffect(PotionEffectType.REGENERATION, 120, 1))),
+    public static void run(Plugin plugin, Player p, AbilityItems.Ability a, int tier) {
+        switch (a) {
+            case SHOCKWAVE -> shockwave(plugin, p, tier);
+            case QUAKE -> earthquake(plugin, p, tier);
+            case SHIELD -> shield(plugin, p, tier);
+            case BEAM -> beam(p, tier);
+            case METEOR -> meteor(plugin, p, tier);
+            default -> {}
+        }
+    }
 
-                  // B tier: solid
-                  BLINK(Tier.B, "Blink", "Teleport up to 12 blocks where you look.", p -> {
-                      Location from = p.getLocation();
-                      Block hit = p.getTargetBlockExact(12);
-                      Location to = (hit != null)
-                              ? hit.getLocation().add(0.5, 1, 0.5)
-                              : from.clone().add(from.getDirection().multiply(12));
-                      to.setYaw(from.getYaw());
-                      to.setPitch(from.getPitch());
-                      p.getWorld().spawnParticle(Particle.PORTAL, from.add(0, 1, 0), 40, 0.3, 0.5, 0.3, 0.2);
-                      p.teleport(to);
-                      p.getWorld().playSound(to, Sound.ENTITY_ENDERMAN_TELEPORT, 1f, 1f);
-                  }),
-                  MEND(Tier.B, "Mend", "Heal 8 hearts and fill hunger.", p -> {
-                      double max = p.getAttribute(org.bukkit.attribute.Attribute.MAX_HEALTH).getValue();
-                      p.setHealth(Math.min(max, p.getHealth() + 16));
-                      p.setFoodLevel(20);
-                      p.getWorld().spawnParticle(Particle.HEART, p.getLocation().add(0, 1.5, 0), 10, 0.5, 0.3, 0.5);
-                  }),
-                  IRON_SKIN(Tier.B, "Iron Skin", "Resistance II for 10s.", p ->
-                          p.addPotionEffect(new PotionEffect(PotionEffectType.RESISTANCE, 200, 1))),
+    /** Expanding ring that damages and launches everything it passes. */
+    private static void shockwave(Plugin plugin, Player p, int tier) {
+        final double max = 4 + 2 * tier;
+        final Location c = p.getLocation().add(0, 0.2, 0);
+        final Set<Entity> hit = new HashSet<>();
+        new BukkitRunnable() {
+            double r = 1;
+            public void run() {
+                for (int i = 0; i < 48; i++) {
+                    double ang = Math.PI * 2 * i / 48;
+                    Location l = c.clone().add(Math.cos(ang) * r, 0, Math.sin(ang) * r);
+                    c.getWorld().spawnParticle(Particle.CLOUD, l, 1, 0.05, 0.05, 0.05, 0);
+                    c.getWorld().spawnParticle(Particle.CRIT, l, 1, 0.1, 0.2, 0.1, 0.05);
+                }
+                for (Entity e : c.getWorld().getNearbyEntities(c, r + 1, 2, r + 1)) {
+                    if (e == p || !(e instanceof LivingEntity le) || !hit.add(e)) continue;
+                    le.damage(2 + tier * 1.5, p);
+                    Vector kb = le.getLocation().toVector().subtract(c.toVector()).setY(0).normalize().multiply(0.9 + 0.3 * tier).setY(0.55);
+                    le.setVelocity(kb);
+                }
+                r += 1;
+                if (r > max) cancel();
+            }
+        }.runTaskTimer(plugin, 0, 1);
+    }
 
-                  // A tier: strong
-                  LIGHTNING_SHOW(Tier.A, "Lightning Show", "Harmless lightning where you aim. Pure style.", p -> {
-                      Block b = p.getTargetBlockExact(60);
-                      Location loc = b != null ? b.getLocation() : p.getLocation().add(p.getLocation().getDirection().multiply(20));
-                      p.getWorld().strikeLightningEffect(loc);
-                  }),
-                  SKY_BURST(Tier.A, "Sky Burst", "Launch high into the air with slow fall.", p -> {
-                      p.setVelocity(new Vector(0, 2.2, 0));
-                      p.addPotionEffect(new PotionEffect(PotionEffectType.SLOW_FALLING, 200, 0));
-                      p.getWorld().spawnParticle(Particle.EXPLOSION, p.getLocation(), 1);
-                  }),
-                  WARRIOR_RAGE(Tier.A, "Warrior Rage", "Strength I + Speed II for 12s.", p -> {
-                      p.addPotionEffect(new PotionEffect(PotionEffectType.STRENGTH, 240, 0));
-                      p.addPotionEffect(new PotionEffect(PotionEffectType.SPEED, 240, 1));
-                  }),
+    /** Ground shakes in pulses: damage, slowness and a vertical jolt for grounded entities. */
+    private static void earthquake(Plugin plugin, Player p, int tier) {
+        final double radius = 5 + 2 * tier;
+        final Location c = p.getLocation();
+        new BukkitRunnable() {
+            int t = 0;
+            public void run() {
+                for (int i = 0; i < 25; i++) {
+                    double ang = Math.random() * Math.PI * 2, d = Math.random() * radius;
+                    Location l = c.clone().add(Math.cos(ang) * d, 0.1, Math.sin(ang) * d);
+                    l.getWorld().spawnParticle(Particle.BLOCK_CRUMBLE, l, 6, 0.3, 0.1, 0.3, l.clone().subtract(0, 1, 0).getBlock().getBlockData());
+                }
+                if (t % 4 == 0) {
+                    c.getWorld().playSound(c, Sound.BLOCK_DEEPSLATE_BREAK, 1.2f, 0.5f);
+                    for (Entity e : c.getWorld().getNearbyEntities(c, radius, 3, radius)) {
+                        if (e == p || !(e instanceof LivingEntity le)) continue;
+                        le.damage(1 + tier * 0.5, p);
+                        le.addPotionEffect(new PotionEffect(PotionEffectType.SLOWNESS, 40, 1));
+                        if (le.isOnGround()) le.setVelocity(le.getVelocity().setY(0.35));
+                    }
+                }
+                if (++t > 30 + tier * 10) cancel();
+            }
+        }.runTaskTimer(plugin, 0, 2);
+    }
 
-                  // S tier: legendary
-                  STARFALL(Tier.S, "Starfall", "Harmless meteor light show + Speed III and Jump III for 10s.", p -> {
-                      Location base = p.getLocation();
-                      Random r = new Random();
-                      for (int i = 0; i < 25; i++) {
-                          Location l = base.clone().add(r.nextInt(15) - 7, 15 + r.nextInt(10), r.nextInt(15) - 7);
-                          p.getWorld().spawnParticle(Particle.FLAME, l, 15, 0.2, 0.2, 0.2, 0.15);
-                          p.getWorld().spawnParticle(Particle.END_ROD, l, 5, 0.1, 0.5, 0.1, 0.05);
-                      }
-                      p.getWorld().playSound(base, Sound.ENTITY_FIREWORK_ROCKET_TWINKLE, 2f, 0.8f);
-                      p.addPotionEffect(new PotionEffect(PotionEffectType.SPEED, 200, 2));
-                      p.addPotionEffect(new PotionEffect(PotionEffectType.JUMP_BOOST, 200, 2));
-                  }),
-                  TIME_STOP(Tier.S, "Time Stop", "Heavily slow everything within 12 blocks for 4s. You are unaffected.", p -> {
-                      for (Entity e : p.getNearbyEntities(12, 12, 12)) {
-                          if (e instanceof LivingEntity le) {
-                              le.addPotionEffect(new PotionEffect(PotionEffectType.SLOWNESS, 80, 5));
-                          }
-                      }
-                      p.getWorld().playSound(p.getLocation(), Sound.BLOCK_BEACON_DEACTIVATE, 2f, 0.5f);
-                      p.getWorld().spawnParticle(Particle.END_ROD, p.getLocation().add(0, 1, 0), 200, 6, 2, 6, 0.01);
-                  }),
-                  GODMODE_LITE(Tier.S, "Ascension", "Resistance III + Regen II + Speed II for 10s.", p -> {
-                      p.addPotionEffect(new PotionEffect(PotionEffectType.RESISTANCE, 200, 2));
-                      p.addPotionEffect(new PotionEffect(PotionEffectType.REGENERATION, 200, 1));
-                      p.addPotionEffect(new PotionEffect(PotionEffectType.SPEED, 200, 1));
-                      p.getWorld().spawnParticle(Particle.TOTEM_OF_UNDYING, p.getLocation().add(0, 1, 0), 100, 0.5, 1, 0.5, 0.3);
-                  });
+    /** Absorption + resistance with a rotating particle bubble. */
+    private static void shield(Plugin plugin, Player p, int tier) {
+        final int ticks = (5 + 2 * tier) * 20;
+        p.addPotionEffect(new PotionEffect(PotionEffectType.ABSORPTION, ticks, tier));
+        p.addPotionEffect(new PotionEffect(PotionEffectType.RESISTANCE, ticks, tier >= 3 ? 2 : 1));
+        new BukkitRunnable() {
+            int t = 0;
+            public void run() {
+                if (!p.isOnline() || p.isDead() || t > ticks) { cancel(); return; }
+                Location c = p.getLocation().add(0, 1, 0);
+                double spin = t * 0.15;
+                for (int i = 0; i < 14; i++) {
+                    double th = Math.PI * 2 * i / 14 + spin, ph = Math.PI * (i % 7) / 7 + 0.2;
+                    Vector v = new Vector(Math.sin(ph) * Math.cos(th), Math.cos(ph), Math.sin(ph) * Math.sin(th)).multiply(1.4);
+                    p.getWorld().spawnParticle(Particle.DUST, c.clone().add(v), 1, 0, 0, 0, 0, new Particle.DustOptions(Color.fromRGB(40, 220, 210), 1.1f));
+                }
+                t += 2;
+            }
+        }.runTaskTimer(plugin, 0, 2);
+    }
 
-                  final Tier tier;
-                  final String display;
-                  final String description;
-                  final Consumer<Player> action;
+    /** Instant piercing beam; damages everything along the line until it hits a block. */
+    private static void beam(Player p, int tier) {
+        final double range = 25 + 10 * tier;
+        final Location start = p.getEyeLocation();
+        final Vector dir = start.getDirection().normalize();
+        final Set<Entity> hit = new HashSet<>();
+        Particle.DustTransition dust = new Particle.DustTransition(Color.fromRGB(255, 60, 120), Color.WHITE, 1.4f);
+        for (double d = 1; d < range; d += 0.5) {
+            Location l = start.clone().add(dir.clone().multiply(d));
+            if (l.getBlock().getType().isSolid()) { l.getWorld().spawnParticle(Particle.EXPLOSION, l, 1); break; }
+            l.getWorld().spawnParticle(Particle.DUST_COLOR_TRANSITION, l, 2, 0.05, 0.05, 0.05, 0, dust);
+            if (d % 2 == 0) l.getWorld().spawnParticle(Particle.END_ROD, l, 1, 0, 0, 0, 0);
+            for (Entity e : l.getWorld().getNearbyEntities(l, 1, 1, 1)) {
+                if (e != p && e instanceof LivingEntity le && hit.add(e)) le.damage(4 + 2.5 * tier, p);
+            }
+        }
+        p.getWorld().playSound(p.getLocation(), Sound.ENTITY_WARDEN_SONIC_BOOM, 0.8f, 1.6f);
+    }
 
-                  Ability(Tier tier, String display, String description, Consumer<Player> action) {
-                      this.tier = tier;
-                      this.display = display;
-                      this.description = description;
-                      this.action = action;
-                  }
+    /** Meteor falls from the sky onto the block you are looking at. Explosion deals damage but does not break blocks. */
+    private static void meteor(Plugin plugin, Player p, int tier) {
+        var ray = p.getWorld().rayTraceBlocks(p.getEyeLocation(), p.getEyeLocation().getDirection(), 45);
+        final Location target = ray != null ? ray.getHitPosition().toLocation(p.getWorld())
+                                            : p.getEyeLocation().add(p.getEyeLocation().getDirection().multiply(30));
+        final Location pos = target.clone().add(8, 28, 4);
+        final Vector step = target.toVector().subtract(pos.toVector()).normalize().multiply(1.6);
+        final BlockDisplay rock = p.getWorld().spawn(pos, BlockDisplay.class, d -> {
+            d.setBlock(Material.MAGMA_BLOCK.createBlockData());
+            d.setTransformation(new org.bukkit.util.Transformation(new org.joml.Vector3f(-1.5f, -1.5f, -1.5f),
+                new org.joml.AxisAngle4f(), new org.joml.Vector3f(3, 3, 3), new org.joml.AxisAngle4f()));
+        });
+        p.getWorld().playSound(target, Sound.ENTITY_BLAZE_SHOOT, 2f, 0.5f);
+        new BukkitRunnable() {
+            public void run() {
+                pos.add(step);
+                rock.teleport(pos);
+                pos.getWorld().spawnParticle(Particle.FLAME, pos, 12, 0.6, 0.6, 0.6, 0.02);
+                pos.getWorld().spawnParticle(Particle.LARGE_SMOKE, pos, 6, 0.6, 0.6, 0.6, 0.02);
+                if (pos.distanceSquared(target) < 4 || pos.getBlock().getType().isSolid()) {
+                    rock.remove();
+                    World w = pos.getWorld();
+                    w.createExplosion(pos, 2.5f + tier, false, false, p);
+                    w.spawnParticle(Particle.EXPLOSION_EMITTER, pos, 1);
+                    w.spawnParticle(Particle.LAVA, pos, 40, 2, 1, 2, 0);
+                    for (Entity e : w.getNearbyEntities(pos, 4 + tier, 4, 4 + tier))
+                        if (e != p && e instanceof LivingEntity le) { le.damage(6 + 3 * tier, p); le.setFireTicks(80 + 40 * tier); }
+                    cancel();
+                }
+            }
+        }.runTaskTimer(plugin, 0, 1);
+    }
+}
 
-                  String label() {
-                      return tier.color + "[" + tier.name() + "] " + display;
-                  }
-              }
+/** Right-click an ability item to fire it. Register with getServer().getPluginManager().registerEvents(new AbilityListener(this), this). */
+final class AbilityListener implements Listener {
+    private final Plugin plugin;
+    private final Map<String, Long> cooldowns = new HashMap<>();
 
-              private NamespacedKey abilityKey;
-              private final Map<UUID, Long> cooldowns = new HashMap<>();
-              private final Map<UUID, Long> rollCooldowns = new HashMap<>();
-              private final Random random = new Random();
-              private final Set<UUID> auraOff = new HashSet<>();
-              private int auraTick = 0;
+    public AbilityListener(Plugin plugin) { this.plugin = plugin; }
 
-              @Override
-              public void onEnable() {
-                  abilityKey = new NamespacedKey(this, "ability");
-                  getServer().getPluginManager().registerEvents(this, this);
-                  PluginCommand cmd = getCommand("ability");
-                  if (cmd != null) {
-                      cmd.setExecutor(this);
-                      cmd.setTabCompleter(this);
-                  }
-                  startAuras();
-                  startHud();
-                  getLogger().info("TierAbilities enabled.");
-              }
+    private static int cooldownSeconds(AbilityItems.Ability a, int tier) {
+        int base = switch (a) { case METEOR -> 45; case BEAM -> 25; case QUAKE -> 30; case SHOCKWAVE -> 20; case SHIELD -> 35; default -> 20; };
+        return Math.max(5, base - (tier - 1) * 5);
+    }
 
-              // ---------- HUD (above hotbar) ----------
-              private void startHud() {
-                  getServer().getScheduler().runTaskTimer(this, () -> {
-                      long now = System.currentTimeMillis();
-                      for (Player p : Bukkit.getOnlinePlayers()) {
-                          Ability a = getAbility(p);
-                          if (a == null) continue;
-                          long left = cooldowns.getOrDefault(p.getUniqueId(), 0L) - now;
-                          String status = left > 0
-                                  ? ChatColor.RED + "" + ((left / 1000) + 1) + "s"
-                                  : ChatColor.GREEN + "READY";
-                          p.sendActionBar(a.label() + ChatColor.GRAY + " | " + status);
-                      }
-                  }, 20L, 10L);
-              }
+    @EventHandler
+    public void onUse(PlayerInteractEvent e) {
+        if (e.getHand() != EquipmentSlot.HAND) return;
+        if (e.getAction() != Action.RIGHT_CLICK_AIR && e.getAction() != Action.RIGHT_CLICK_BLOCK) return;
+        Object[] r = AbilityItems.read(e.getItem());
+        if (r == null) return;
+        e.setCancelled(true);
+        Player p = e.getPlayer();
+        AbilityItems.Ability a = (AbilityItems.Ability) r[0];
+        int tier = (int) r[1];
 
-              // ---------- AURAS ----------
-              private void startAuras() {
-                  getServer().getScheduler().runTaskTimer(this, () -> {
-                      auraTick++;
-                      for (Player p : Bukkit.getOnlinePlayers()) {
-                          if (p.getGameMode() == GameMode.SPECTATOR) continue;
-                          if (auraOff.contains(p.getUniqueId())) continue;
-                          Ability a = getAbility(p);
-                          if (a == null) continue;
-                          spawnAura(p, a.tier);
-                      }
-                  }, 20L, 3L);
-              }
+        String key = p.getUniqueId() + ":" + a.id;
+        long now = System.currentTimeMillis();
+        long ready = cooldowns.getOrDefault(key, 0L);
+        if (now < ready) {
+            p.sendActionBar(AbilityItems.cooldownBar(a, (int) Math.ceil((ready - now) / 1000.0), cooldownSeconds(a, tier)));
+            return;
+        }
+        cooldowns.put(key, now + cooldownSeconds(a, tier) * 1000L);
+        AbilityItems.activated(p, a, tier);
+        AbilityEffects.run(plugin, p, a, tier);
+    }
+}
 
-              private void spawnAura(Player p, Tier t) {
-                  Particle part = switch (t) {
-                      case F -> Particle.SMOKE;
-                      case D -> Particle.SMALL_FLAME;
-                      case C -> Particle.CRIT;
-                      case B -> Particle.HAPPY_VILLAGER;
-                      case A -> Particle.SOUL_FIRE_FLAME;
-                      case S -> Particle.END_ROD;
-                  };
-                  int arms = 1 + t.ordinal() / 2;       // F,D=1  C,B=2  A,S=3
-                  double angle = auraTick * 0.3;
-                  double height = (auraTick * 0.08) % 2.0;
-                  Location base = p.getLocation();
-                  World w = p.getWorld();
-                  for (int i = 0; i < arms; i++) {
-                      double a = angle + i * (2 * Math.PI / arms);
-                      Location l = base.clone().add(Math.cos(a) * 0.8, height, Math.sin(a) * 0.8);
-                      w.spawnParticle(part, l, 1, 0, 0, 0, 0);
-                  }
-                  if (t == Tier.S) {
-                      w.spawnParticle(Particle.PORTAL, base.clone().add(0, 1, 0), 2, 0.4, 0.8, 0.4, 0.1);
-                  }
-              }
+/** Register: registrar.register("ability", new AbilityCommand()) in your lifecycle event. Usage: /ability give <player> <ability> [tier] */
+final class AbilityCommand implements BasicCommand {
+    private static final MiniMessage MM = MiniMessage.miniMessage();
+    private static final String PREFIX = "<gradient:#ffb347:#ffcc33><bold>ABILITIES</bold></gradient> <dark_gray>» ";
 
-              // ---------- STORAGE ----------
-              private Ability getAbility(Player p) {
-                  String s = p.getPersistentDataContainer().get(abilityKey, PersistentDataType.STRING);
-                  if (s == null) return null;
-                  try { return Ability.valueOf(s); } catch (IllegalArgumentException e) { return null; }
-              }
+    @Override
+    public void execute(@NotNull CommandSourceStack src, @NotNull String[] a) {
+        var who = src.getSender();
+        if (a.length < 3 || !a[0].equalsIgnoreCase("give")) {
+            who.sendMessage(MM.deserialize(PREFIX + "<gray>Usage: <yellow>/ability give <player> <ability> [tier]"));
+            return;
+        }
+        Player target = Bukkit.getPlayerExact(a[1]);
+        AbilityItems.Ability ab = AbilityItems.Ability.byId(a[2]);
+        if (target == null || ab == null) {
+            who.sendMessage(MM.deserialize(PREFIX + "<red>Unknown player or ability."));
+            return;
+        }
+        int tier = 1;
+        try { if (a.length > 3) tier = Integer.parseInt(a[3]); } catch (NumberFormatException ignored) {}
+        target.getInventory().addItem(AbilityItems.create(ab, tier));
+        who.sendMessage(MM.deserialize(PREFIX + "<gray>Gave " + ab.name + " <gray>to <white>" + target.getName()));
+        target.sendMessage(MM.deserialize(PREFIX + "<gray>You received " + ab.name));
+    }
 
-              private void setAbility(Player p, Ability a) {
-                  p.getPersistentDataContainer().set(abilityKey, PersistentDataType.STRING, a.name());
-              }
+    @Override
+    public @NotNull Collection<String> suggest(@NotNull CommandSourceStack src, @NotNull String[] a) {
+        return switch (a.length) {
+            case 0, 1 -> List.of("give");
+            case 2 -> Bukkit.getOnlinePlayers().stream().map(Player::getName).toList();
+            case 3 -> Arrays.stream(AbilityItems.Ability.values()).map(x -> x.id).toList();
+            case 4 -> List.of("1", "2", "3");
+            default -> List.of();
+        };
+    }
 
-              // ---------- ROLLING ----------
-              private Ability roll() {
-                  int total = Arrays.stream(Tier.values()).mapToInt(t -> t.weight).sum();
-                  int n = random.nextInt(total);
-                  Tier chosen = Tier.F;
-                  for (Tier t : Tier.values()) {
-                      n -= t.weight;
-                      if (n < 0) { chosen = t; break; }
-                  }
-                  final Tier ct = chosen;
-                  List<Ability> pool = Arrays.stream(Ability.values()).filter(a -> a.tier == ct).toList();
-                  return pool.get(random.nextInt(pool.size()));
-              }
-
-              // ---------- USING ABILITIES ----------
-              private void useAbility(Player p) {
-                  Ability a = getAbility(p);
-                  if (a == null) {
-                      p.sendMessage(ChatColor.RED + "You have no ability yet. Use /ability roll");
-                      return;
-                  }
-                  long now = System.currentTimeMillis();
-                  long ready = cooldowns.getOrDefault(p.getUniqueId(), 0L);
-                  if (now < ready) {
-                      p.sendMessage(ChatColor.RED + "Cooldown: " + ((ready - now) / 1000 + 1) + "s");
-                      return;
-                  }
-                  cooldowns.put(p.getUniqueId(), now + a.tier.cooldownSecs * 1000L);
-                  a.action.accept(p);
-              }
-
-              // Shift + F (swap hands key while sneaking)
-              @EventHandler
-              public void onSwap(PlayerSwapHandItemsEvent e) {
-                  Player p = e.getPlayer();
-                  if (!p.isSneaking()) return;
-                  if (getAbility(p) == null) return; // normal swap if no ability
-                  e.setCancelled(true);
-                  useAbility(p);
-              }
-
-              // Right-click with a Blaze Rod (still works too)
-              @EventHandler
-              public void onInteract(PlayerInteractEvent e) {
-                  if (e.getHand() != EquipmentSlot.HAND) return;
-                  if (e.getAction() != Action.RIGHT_CLICK_AIR && e.getAction() != Action.RIGHT_CLICK_BLOCK) return;
-                  Player p = e.getPlayer();
-                  if (p.getInventory().getItemInMainHand().getType() != Material.BLAZE_ROD) return;
-                  if (getAbility(p) != null) e.setCancelled(true);
-                  useAbility(p);
-              }
-
-              // ---------- COMMANDS ----------
-              @Override
-              public boolean onCommand(CommandSender sender, Command command, String label, String[] args) {
-                  String sub = args.length == 0 ? "info" : args[0].toLowerCase();
-
-                  switch (sub) {
-                      case "list" -> {
-                          sender.sendMessage(ChatColor.GOLD + "=== Abilities ===");
-                          for (Ability a : Ability.values()) {
-                              sender.sendMessage(a.label() + ChatColor.WHITE + " - " + a.description);
-                          }
-                          return true;
-                      }
-                      case "give" -> {
-                          if (!sender.hasPermission("tierabilities.admin")) {
-                              sender.sendMessage(ChatColor.RED + "No permission.");
-                              return true;
-                          }
-                          if (args.length < 3) {
-                              sender.sendMessage(ChatColor.RED + "Usage: /ability give <player> <ABILITY>");
-                              return true;
-                          }
-                          Player target = Bukkit.getPlayerExact(args[1]);
-                          if (target == null) {
-                              sender.sendMessage(ChatColor.RED + "Player not found.");
-                              return true;
-                          }
-                          try {
-                              Ability a = Ability.valueOf(args[2].toUpperCase());
-                              setAbility(target, a);
-                              target.sendMessage(ChatColor.GOLD + "You received: " + a.label());
-                              sender.sendMessage(ChatColor.GREEN + "Gave " + target.getName() + " " + a.display);
-                          } catch (IllegalArgumentException ex) {
-                              sender.sendMessage(ChatColor.RED + "Unknown ability. Use /ability list");
-                          }
-                          return true;
-                      }
-                  }
-
-                  if (!(sender instanceof Player p)) {
-                      sender.sendMessage("Players only.");
-                      return true;
-                  }
-
-                  switch (sub) {
-                      case "aura" -> {
-                          if (auraOff.remove(p.getUniqueId())) {
-                              p.sendMessage(ChatColor.GREEN + "Aura on.");
-                          } else {
-                              auraOff.add(p.getUniqueId());
-                              p.sendMessage(ChatColor.YELLOW + "Aura off.");
-                          }
-                      }
-                      case "roll" -> {
-                          long now = System.currentTimeMillis();
-                          long ready = rollCooldowns.getOrDefault(p.getUniqueId(), 0L);
-                          if (now < ready && !p.hasPermission("tierabilities.admin")) {
-                              p.sendMessage(ChatColor.RED + "You can reroll in " + ((ready - now) / 1000 + 1) + "s.");
-                              return true;
-                          }
-                          rollCooldowns.put(p.getUniqueId(), now + 180_000L);
-                          Ability a = roll();
-                          setAbility(p, a);
-                          p.sendMessage(ChatColor.GOLD + "You rolled: " + a.label());
-                          p.sendMessage(ChatColor.WHITE + a.description);
-                          if (a.tier == Tier.S) {
-                              Bukkit.broadcastMessage(Tier.S.color + "" + ChatColor.BOLD + p.getName()
-                                      + " rolled an S TIER ability: " + a.display + "!");
-                              p.getWorld().playSound(p.getLocation(), Sound.UI_TOAST_CHALLENGE_COMPLETE, 1f, 1f);
-                          }
-                          p.sendMessage(ChatColor.GRAY + "Hold SHIFT and press F to use it (or right-click a Blaze Rod).");
-                      }
-                      default -> {
-                          Ability a = getAbility(p);
-                          if (a == null) {
-                              p.sendMessage(ChatColor.YELLOW + "No ability yet. Use /ability roll");
-                          } else {
-                              p.sendMessage(ChatColor.GOLD + "Your ability: " + a.label());
-                              p.sendMessage(ChatColor.WHITE + a.description + ChatColor.GRAY
-                                      + " (cooldown " + a.tier.cooldownSecs + "s)");
-                          }
-                      }
-                  }
-                  return true;
-              }
-
-              @Override
-              public List<String> onTabComplete(CommandSender sender, Command command, String alias, String[] args) {
-                  if (args.length == 1) return List.of("roll", "info", "list", "aura", "give");
-                  if (args.length == 2 && args[0].equalsIgnoreCase("give")) {
-                      return Bukkit.getOnlinePlayers().stream().map(Player::getName).toList();
-                  }
-                  if (args.length == 3 && args[0].equalsIgnoreCase("give")) {
-                      return Arrays.stream(Ability.values()).map(Enum::name).toList();
-                  }
-                  return List.of();
-              }
-          }
-          EOF_FILE
-          mvn -B package
-      - uses: actions/upload-artifact@v4
-        with:
-          name: TierAbilities-jar
-          path: target/TierAbilities-1.0.0.jar
+    @Override
+    public String permission() { return "smp.abilities.give"; }
+}
