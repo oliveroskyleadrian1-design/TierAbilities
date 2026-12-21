@@ -1,0 +1,326 @@
+package smp.abilities;
+
+import io.papermc.paper.command.brigadier.BasicCommand;
+import io.papermc.paper.command.brigadier.CommandSourceStack;
+import io.papermc.paper.plugin.lifecycle.event.types.LifecycleEvents;
+import java.time.Duration;
+import java.util.Arrays;
+import java.util.Collection;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import net.kyori.adventure.text.Component;
+import net.kyori.adventure.text.minimessage.MiniMessage;
+import net.kyori.adventure.title.Title;
+import org.bukkit.*;
+import org.bukkit.entity.*;
+import org.bukkit.event.EventHandler;
+import org.bukkit.event.Listener;
+import org.bukkit.event.block.Action;
+import org.bukkit.event.player.PlayerInteractEvent;
+import org.bukkit.inventory.EquipmentSlot;
+import org.bukkit.inventory.ItemStack;
+import org.bukkit.inventory.meta.ItemMeta;
+import org.bukkit.plugin.Plugin;
+import org.bukkit.plugin.java.JavaPlugin;
+import org.bukkit.potion.PotionEffect;
+import org.bukkit.potion.PotionEffectType;
+import org.bukkit.scheduler.BukkitRunnable;
+import org.bukkit.util.Vector;
+import org.jetbrains.annotations.NotNull;
+
+public final class SMPAbilities extends JavaPlugin {
+    @Override
+    public void onEnable() {
+        getServer().getPluginManager().registerEvents(new AbilityListener(this), this);
+        getLifecycleManager().registerEventHandler(LifecycleEvents.COMMANDS,
+            event -> event.registrar().register("ability", "Give ability items", new AbilityCommand()));
+        getLogger().info("SMP Abilities enabled.");
+    }
+}
+
+final class AbilityItems {
+    private static final MiniMessage MM = MiniMessage.miniMessage();
+    private static final String[] TIER = {"", "<white>I", "<aqua>II", "<gold>III"};
+
+    public enum Ability {
+        FLAME ("flame",  "<gradient:#ffe98c:#ff7814>Flame Core</gradient>",  "Scorch foes with a burst of fire.",     Particle.FLAME,           Sound.ITEM_FIRECHARGE_USE),
+        FROST ("frost",  "<gradient:#e6ffff:#5ac8ff>Frost Shard</gradient>", "Freeze enemies in their tracks.",       Particle.SNOWFLAKE,       Sound.BLOCK_GLASS_BREAK),
+        STORM ("storm",  "<gradient:#ffffc8:#ffd728>Storm Bolt</gradient>",  "Call down lightning.",                  Particle.ELECTRIC_SPARK,  Sound.ENTITY_LIGHTNING_BOLT_THUNDER),
+        GALE  ("gale",   "<gradient:#f0fff5:#8ce6be>Gale Spiral</gradient>", "Launch yourself on a rush of wind.",     Particle.CLOUD,           Sound.ENTITY_BREEZE_WIND_BURST),
+        SHADOW("shadow", "<gradient:#c896ff:#6428aa>Shadow Orb</gradient>",  "Vanish into the dark.",                 Particle.SQUID_INK,       Sound.ENTITY_ENDERMAN_TELEPORT),
+        TERRA ("terra",  "<gradient:#c8f096:#6eaa3c>Terra Heart</gradient>", "Raise stone and harden your skin.",      Particle.BLOCK_CRUMBLE,   Sound.BLOCK_ROOTED_DIRT_BREAK),
+        VENOM ("venom",  "<gradient:#c8ff78:#50c828>Venom Fang</gradient>",  "Poison everything you touch.",          Particle.SPORE_BLOSSOM_AIR, Sound.ENTITY_SPIDER_AMBIENT),
+        BLOOD ("blood",  "<gradient:#ff9696:#c81428>Blood Drop</gradient>",  "Drain life from your enemies.",         Particle.DAMAGE_INDICATOR, Sound.ENTITY_WITHER_HURT),
+        TIDE  ("tide",   "<gradient:#c8faff:#2882e6>Tidal Crest</gradient>", "Surge forward on a wave.",              Particle.SPLASH,          Sound.ENTITY_DOLPHIN_SPLASH),
+        LIGHT ("light",  "<gradient:#ffffff:#ffe66e>Radiant Sun</gradient>", "Blind foes and heal allies.",           Particle.END_ROD,         Sound.BLOCK_BEACON_ACTIVATE),
+        VOID  ("void",   "<gradient:#dc78ff:#3c0a64>Void Gate</gradient>",   "Tear a rift and step through.",         Particle.REVERSE_PORTAL,  Sound.BLOCK_END_PORTAL_SPAWN),
+        MAGMA ("magma",  "<gradient:#ffdc5a:#e64614>Magma Heart</gradient>", "Erupt the ground beneath your enemies.", Particle.LAVA,            Sound.BLOCK_LAVA_POP),
+        SHOCKWAVE("shockwave", "<gradient:#e6f5ff:#78aaff>Shockwave</gradient>",   "Blast everything around you outward.", Particle.CRIT,          Sound.ENTITY_WARDEN_SONIC_BOOM),
+        QUAKE (“quake”,  "<gradient:#f0d2a0:#aa7846>Earthquake</gradient>",        "Shake the ground and stagger foes.",   Particle.BLOCK_CRUMBLE, Sound.BLOCK_DEEPSLATE_BREAK),
+        SHIELD("shield", "<gradient:#c8fffa:#28c8be>Aegis Shield</gradient>",      "Surround yourself with a barrier.",    Particle.ENCHANT,       Sound.ITEM_SHIELD_BLOCK),
+        BEAM  ("beam",   "<gradient:#ffffff:#ff3c78>Super Beam</gradient>",        "Fire a piercing beam of energy.",      Particle.END_ROD,       Sound.BLOCK_BEACON_POWER_SELECT),
+        METEOR("meteor", "<gradient:#ffc878:#c84620>Meteor Strike</gradient>",     "Call a meteor down on your target.",   Particle.SMALL_FLAME,   Sound.ENTITY_GENERIC_EXPLODE);
+
+        public final String id, name, lore;
+        public final Particle particle;
+        public final Sound sound;
+        Ability(String id, String name, String lore, Particle p, Sound s) {
+            this.id = id; this.name = name; this.lore = lore; this.particle = p; this.sound = s;
+        }
+        public static Ability byId(String s) {
+            for (Ability a : values()) if (a.id.equalsIgnoreCase(s)) return a;
+            return null;
+        }
+    }
+
+    public static Object[] read(ItemStack item) {
+        if (item == null || !item.hasItemMeta() || !item.getItemMeta().hasItemModel()) return null;
+        NamespacedKey k = item.getItemMeta().getItemModel();
+        if (!k.getNamespace().equals("smp") || !k.getKey().contains("_t")) return null;
+        String[] parts = k.getKey().split("_t");
+        Ability a = Ability.byId(parts[0]);
+        if (a == null) return null;
+        try { return new Object[]{a, Integer.parseInt(parts[1])}; } catch (NumberFormatException e) { return null; }
+    }
+
+    public static ItemStack create(Ability a, int tier) {
+        tier = Math.max(1, Math.min(3, tier));
+        ItemStack item = new ItemStack(Material.PAPER);
+        ItemMeta meta = item.getItemMeta();
+        meta.setItemModel(new NamespacedKey("smp", a.id + "_t" + tier));
+        meta.displayName(MM.deserialize("<!italic>" + a.name + " <dark_gray>• " + TIER[tier]));
+        meta.lore(List.of(
+            MM.deserialize("<!italic><gray>" + a.lore),
+            Component.empty(),
+            MM.deserialize("<!italic><dark_gray>Tier: " + TIER[tier]),
+            MM.deserialize("<!italic><yellow>Right-click <gray>to activate")));
+        item.setItemMeta(meta);
+        return item;
+    }
+
+    public static void activated(Player p, Ability a, int tier) {
+        p.showTitle(Title.title(MM.deserialize(a.name), MM.deserialize("<gray>Tier " + TIER[tier]),
+            Title.Times.times(Duration.ofMillis(100), Duration.ofMillis(900), Duration.ofMillis(300))));
+        Location l = p.getLocation().add(0, 1, 0);
+        p.getWorld().playSound(l, a.sound, 1f, 1f);
+        int count = 20 * tier;
+        if (a.particle == Particle.BLOCK_CRUMBLE) p.getWorld().spawnParticle(a.particle, l, count, 0.6, 0.6, 0.6, Material.DIRT.createBlockData());
+        else p.getWorld().spawnParticle(a.particle, l, count, 0.6, 0.6, 0.6, 0.02);
+    }
+
+    public static Component cooldownBar(Ability a, int left, int total) {
+        int filled = (int) Math.round(20.0 * (total - left) / total);
+        return MM.deserialize(a.name + " <green>" + "▌".repeat(filled) + "<dark_gray>" + "▌".repeat(20 - filled) + " <gray>" + left + "s");
+    }
+}
+
+final class AbilityEffects {
+
+    public static void run(Plugin plugin, Player p, AbilityItems.Ability a, int tier) {
+        switch (a) {
+            case SHOCKWAVE -> shockwave(plugin, p, tier);
+            case QUAKE -> earthquake(plugin, p, tier);
+            case SHIELD -> shield(plugin, p, tier);
+            case BEAM -> beam(p, tier);
+            case METEOR -> meteor(plugin, p, tier);
+            default -> {}
+        }
+    }
+
+    private static void shockwave(Plugin plugin, Player p, int tier) {
+        final double max = 4 + 2 * tier;
+        final Location c = p.getLocation().add(0, 0.2, 0);
+        final Set<Entity> hit = new HashSet<>();
+        new BukkitRunnable() {
+            double r = 1;
+            public void run() {
+                for (int i = 0; i < 48; i++) {
+                    double ang = Math.PI * 2 * i / 48;
+                    Location l = c.clone().add(Math.cos(ang) * r, 0, Math.sin(ang) * r);
+                    c.getWorld().spawnParticle(Particle.CLOUD, l, 1, 0.05, 0.05, 0.05, 0);
+                    c.getWorld().spawnParticle(Particle.CRIT, l, 1, 0.1, 0.2, 0.1, 0.05);
+                }
+                for (Entity e : c.getWorld().getNearbyEntities(c, r + 1, 2, r + 1)) {
+                    if (e == p || !(e instanceof LivingEntity le) || !hit.add(e)) continue;
+                    le.damage(2 + tier * 1.5, p);
+                    Vector kb = le.getLocation().toVector().subtract(c.toVector()).setY(0).normalize().multiply(0.9 + 0.3 * tier).setY(0.55);
+                    le.setVelocity(kb);
+                }
+                r += 1;
+                if (r > max) cancel();
+            }
+        }.runTaskTimer(plugin, 0, 1);
+    }
+
+    private static void earthquake(Plugin plugin, Player p, int tier) {
+        final double radius = 5 + 2 * tier;
+        final Location c = p.getLocation();
+        new BukkitRunnable() {
+            int t = 0;
+            public void run() {
+                for (int i = 0; i < 25; i++) {
+                    double ang = Math.random() * Math.PI * 2, d = Math.random() * radius;
+                    Location l = c.clone().add(Math.cos(ang) * d, 0.1, Math.sin(ang) * d);
+                    l.getWorld().spawnParticle(Particle.BLOCK_CRUMBLE, l, 6, 0.3, 0.1, 0.3, l.clone().subtract(0, 1, 0).getBlock().getBlockData());
+                }
+                if (t % 4 == 0) {
+                    c.getWorld().playSound(c, Sound.BLOCK_DEEPSLATE_BREAK, 1.2f, 0.5f);
+                    for (Entity e : c.getWorld().getNearbyEntities(c, radius, 3, radius)) {
+                        if (e == p || !(e instanceof LivingEntity le)) continue;
+                        le.damage(1 + tier * 0.5, p);
+                        le.addPotionEffect(new PotionEffect(PotionEffectType.SLOWNESS, 40, 1));
+                        if (le.isOnGround()) le.setVelocity(le.getVelocity().setY(0.35));
+                    }
+                }
+                if (++t > 30 + tier * 10) cancel();
+            }
+        }.runTaskTimer(plugin, 0, 2);
+    }
+
+    private static void shield(Plugin plugin, Player p, int tier) {
+        final int ticks = (5 + 2 * tier) * 20;
+        p.addPotionEffect(new PotionEffect(PotionEffectType.ABSORPTION, ticks, tier));
+        p.addPotionEffect(new PotionEffect(PotionEffectType.RESISTANCE, ticks, tier >= 3 ? 2 : 1));
+        new BukkitRunnable() {
+            int t = 0;
+            public void run() {
+                if (!p.isOnline() || p.isDead() || t > ticks) { cancel(); return; }
+                Location c = p.getLocation().add(0, 1, 0);
+                double spin = t * 0.15;
+                for (int i = 0; i < 14; i++) {
+                    double th = Math.PI * 2 * i / 14 + spin, ph = Math.PI * (i % 7) / 7 + 0.2;
+                    Vector v = new Vector(Math.sin(ph) * Math.cos(th), Math.cos(ph), Math.sin(ph) * Math.sin(th)).multiply(1.4);
+                    p.getWorld().spawnParticle(Particle.DUST, c.clone().add(v), 1, 0, 0, 0, 0, new Particle.DustOptions(Color.fromRGB(40, 220, 210), 1.1f));
+                }
+                t += 2;
+            }
+        }.runTaskTimer(plugin, 0, 2);
+    }
+
+    private static void beam(Player p, int tier) {
+        final double range = 25 + 10 * tier;
+        final Location start = p.getEyeLocation();
+        final Vector dir = start.getDirection().normalize();
+        final Set<Entity> hit = new HashSet<>();
+        Particle.DustTransition dust = new Particle.DustTransition(Color.fromRGB(255, 60, 120), Color.WHITE, 1.4f);
+        for (double d = 1; d < range; d += 0.5) {
+            Location l = start.clone().add(dir.clone().multiply(d));
+            if (l.getBlock().getType().isSolid()) { l.getWorld().spawnParticle(Particle.EXPLOSION, l, 1); break; }
+            l.getWorld().spawnParticle(Particle.DUST_COLOR_TRANSITION, l, 2, 0.05, 0.05, 0.05, 0, dust);
+            if (d % 2 == 0) l.getWorld().spawnParticle(Particle.END_ROD, l, 1, 0, 0, 0, 0);
+            for (Entity e : l.getWorld().getNearbyEntities(l, 1, 1, 1)) {
+                if (e != p && e instanceof LivingEntity le && hit.add(e)) le.damage(4 + 2.5 * tier, p);
+            }
+        }
+        p.getWorld().playSound(p.getLocation(), Sound.ENTITY_WARDEN_SONIC_BOOM, 0.8f, 1.6f);
+    }
+
+    private static void meteor(Plugin plugin, Player p, int tier) {
+        var ray = p.getWorld().rayTraceBlocks(p.getEyeLocation(), p.getEyeLocation().getDirection(), 45);
+        final Location target = ray != null ? ray.getHitPosition().toLocation(p.getWorld())
+                                            : p.getEyeLocation().add(p.getEyeLocation().getDirection().multiply(30));
+        final Location pos = target.clone().add(8, 28, 4);
+        final Vector step = target.toVector().subtract(pos.toVector()).normalize().multiply(1.6);
+        final BlockDisplay rock = p.getWorld().spawn(pos, BlockDisplay.class, d -> {
+            d.setBlock(Material.MAGMA_BLOCK.createBlockData());
+            d.setTransformation(new org.bukkit.util.Transformation(new org.joml.Vector3f(-1.5f, -1.5f, -1.5f),
+                new org.joml.AxisAngle4f(), new org.joml.Vector3f(3, 3, 3), new org.joml.AxisAngle4f()));
+        });
+        p.getWorld().playSound(target, Sound.ENTITY_BLAZE_SHOOT, 2f, 0.5f);
+        new BukkitRunnable() {
+            public void run() {
+                pos.add(step);
+                rock.teleport(pos);
+                pos.getWorld().spawnParticle(Particle.FLAME, pos, 12, 0.6, 0.6, 0.6, 0.02);
+                pos.getWorld().spawnParticle(Particle.LARGE_SMOKE, pos, 6, 0.6, 0.6, 0.6, 0.02);
+                if (pos.distanceSquared(target) < 4 || pos.getBlock().getType().isSolid()) {
+                    rock.remove();
+                    World w = pos.getWorld();
+                    w.createExplosion(pos, 2.5f + tier, false, false, p);
+                    w.spawnParticle(Particle.EXPLOSION_EMITTER, pos, 1);
+                    w.spawnParticle(Particle.LAVA, pos, 40, 2, 1, 2, 0);
+                    for (Entity e : w.getNearbyEntities(pos, 4 + tier, 4, 4 + tier))
+                        if (e != p && e instanceof LivingEntity le) { le.damage(6 + 3 * tier, p); le.setFireTicks(80 + 40 * tier); }
+                    cancel();
+                }
+            }
+        }.runTaskTimer(plugin, 0, 1);
+    }
+}
+
+final class AbilityListener implements Listener {
+    private final Plugin plugin;
+    private final Map<String, Long> cooldowns = new HashMap<>();
+
+    public AbilityListener(Plugin plugin) { this.plugin = plugin; }
+
+    private static int cooldownSeconds(AbilityItems.Ability a, int tier) {
+        int base = switch (a) { case METEOR -> 45; case BEAM -> 25; case QUAKE -> 30; case SHOCKWAVE -> 20; case SHIELD -> 35; default -> 20; };
+        return Math.max(5, base - (tier - 1) * 5);
+    }
+
+    @EventHandler
+    public void onUse(PlayerInteractEvent e) {
+        if (e.getHand() != EquipmentSlot.HAND) return;
+        if (e.getAction() != Action.RIGHT_CLICK_AIR && e.getAction() != Action.RIGHT_CLICK_BLOCK) return;
+        Object[] r = AbilityItems.read(e.getItem());
+        if (r == null) return;
+        e.setCancelled(true);
+        Player p = e.getPlayer();
+        AbilityItems.Ability a = (AbilityItems.Ability) r[0];
+        int tier = (int) r[1];
+
+        String key = p.getUniqueId() + ":" + a.id;
+        long now = System.currentTimeMillis();
+        long ready = cooldowns.getOrDefault(key, 0L);
+        if (now < ready) {
+            p.sendActionBar(AbilityItems.cooldownBar(a, (int) Math.ceil((ready - now) / 1000.0), cooldownSeconds(a, tier)));
+            return;
+        }
+        cooldowns.put(key, now + cooldownSeconds(a, tier) * 1000L);
+        AbilityItems.activated(p, a, tier);
+        AbilityEffects.run(plugin, p, a, tier);
+    }
+}
+
+final class AbilityCommand implements BasicCommand {
+    private static final MiniMessage MM = MiniMessage.miniMessage();
+    private static final String PREFIX = "<gradient:#ffb347:#ffcc33><bold>ABILITIES</bold></gradient> <dark_gray>» ";
+
+    @Override
+    public void execute(@NotNull CommandSourceStack src, @NotNull String[] a) {
+        var who = src.getSender();
+        if (a.length < 3 || !a[0].equalsIgnoreCase("give")) {
+            who.sendMessage(MM.deserialize(PREFIX + "<gray>Usage: <yellow>/ability give <player> <ability> [tier]"));
+            return;
+        }
+        Player target = Bukkit.getPlayerExact(a[1]);
+        AbilityItems.Ability ab = AbilityItems.Ability.byId(a[2]);
+        if (target == null || ab == null) {
+            who.sendMessage(MM.deserialize(PREFIX + "<red>Unknown player or ability."));
+            return;
+        }
+        int tier = 1;
+        try { if (a.length > 3) tier = Integer.parseInt(a[3]); } catch (NumberFormatException ignored) {}
+        target.getInventory().addItem(AbilityItems.create(ab, tier));
+        who.sendMessage(MM.deserialize(PREFIX + "<gray>Gave " + ab.name + " <gray>to <white>" + target.getName()));
+        target.sendMessage(MM.deserialize(PREFIX + "<gray>You received " + ab.name));
+    }
+
+    @Override
+    public @NotNull Collection<String> suggest(@NotNull CommandSourceStack src, @NotNull String[] a) {
+        return switch (a.length) {
+            case 0, 1 -> List.of("give");
+            case 2 -> Bukkit.getOnlinePlayers().stream().map(Player::getName).toList();
+            case 3 -> Arrays.stream(AbilityItems.Ability.values()).map(x -> x.id).toList();
+            case 4 -> List.of("1", "2", "3");
+            default -> List.of();
+        };
+    }
+
+    @Override
+    public String permission() { return "smp.abilities.give"; }
+}
